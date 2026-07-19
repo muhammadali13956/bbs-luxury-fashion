@@ -4,14 +4,15 @@ import { auth } from "@/auth";
 import { createServiceRoleClient } from "@/lib/supabase/server";
 import type { CartLine } from "@/types";
 
-type CartItemRow = {
+type CartRow = {
   id: string;
   quantity: number;
   color: string | null;
 };
 
+
 async function loadCartLines(userId: string): Promise<CartLine[]> {
-  const supabase = createServiceRoleClient();
+  const supabase: any = createServiceRoleClient();
 
   const { data, error } = await supabase
     .from("cart_items")
@@ -30,6 +31,7 @@ async function loadCartLines(userId: string): Promise<CartLine[]> {
     }));
 }
 
+
 export async function GET() {
   const session = await auth();
 
@@ -40,10 +42,11 @@ export async function GET() {
     );
   }
 
-  const items = await loadCartLines(session.user.id);
-
-  return NextResponse.json({ items });
+  return NextResponse.json({
+    items: await loadCartLines(session.user.id),
+  });
 }
+
 
 
 const bodySchema = z.object({
@@ -54,7 +57,9 @@ const bodySchema = z.object({
 });
 
 
+
 export async function POST(req: Request) {
+
   const session = await auth();
 
   if (!session?.user) {
@@ -63,6 +68,7 @@ export async function POST(req: Request) {
       { status: 401 }
     );
   }
+
 
   const parsed = bodySchema.safeParse(await req.json());
 
@@ -73,6 +79,7 @@ export async function POST(req: Request) {
     );
   }
 
+
   const {
     productId,
     size = null,
@@ -80,26 +87,21 @@ export async function POST(req: Request) {
     quantity,
   } = parsed.data;
 
-  const supabase = createServiceRoleClient();
+
+  const supabase: any = createServiceRoleClient();
 
 
-  const bySize =
-    size === null
-      ? await supabase
-          .from("cart_items")
-          .select("id, quantity, color")
-          .eq("user_id", session.user.id)
-          .eq("product_id", productId)
-          .is("size", null)
-      : await supabase
-          .from("cart_items")
-          .select("id, quantity, color")
-          .eq("user_id", session.user.id)
-          .eq("product_id", productId)
-          .eq("size", size);
+
+  const { data } = await supabase
+    .from("cart_items")
+    .select("id, quantity, color")
+    .eq("user_id", session.user.id)
+    .eq("product_id", productId);
 
 
-  const rows = (bySize.data ?? []) as CartItemRow[];
+
+  const rows: CartRow[] = data ?? [];
+
 
   const existing = rows.find((row) =>
     color === null
@@ -108,14 +110,19 @@ export async function POST(req: Request) {
   );
 
 
+
   if (existing) {
+
     await supabase
       .from("cart_items")
       .update({
         quantity: existing.quantity + quantity,
       })
       .eq("id", existing.id);
+
+
   } else {
+
     await supabase
       .from("cart_items")
       .insert({
@@ -125,13 +132,17 @@ export async function POST(req: Request) {
         color,
         quantity,
       });
+
   }
 
 
-  const items = await loadCartLines(session.user.id);
 
-  return NextResponse.json({ items });
+  return NextResponse.json({
+    items: await loadCartLines(session.user.id),
+  });
+
 }
+
 
 
 
@@ -143,49 +154,38 @@ const mutateSchema = z.object({
 });
 
 
-async function findMatchingCartItemIds(
-  supabase: ReturnType<typeof createServiceRoleClient>,
+
+async function findIds(
   userId: string,
   productId: string,
-  size: string | null,
   color: string | null
-): Promise<string[]> {
+) {
+
+  const supabase: any = createServiceRoleClient();
 
 
-  const bySize =
-    size === null
-      ? await supabase
-          .from("cart_items")
-          .select("id, color")
-          .eq("user_id", userId)
-          .eq("product_id", productId)
-          .is("size", null)
-      : await supabase
-          .from("cart_items")
-          .select("id, color")
-          .eq("user_id", userId)
-          .eq("product_id", productId)
-          .eq("size", size);
+  const { data } = await supabase
+    .from("cart_items")
+    .select("id,color")
+    .eq("user_id", userId)
+    .eq("product_id", productId);
 
 
-  const rows = (bySize.data ?? []) as {
-    id: string;
-    color: string | null;
-  }[];
-
-
-  return rows
-    .filter((row) =>
+  return (data ?? [])
+    .filter((row: any) =>
       color === null
         ? row.color === null
         : row.color === color
     )
-    .map((row) => row.id);
+    .map((row: any) => row.id);
+
 }
 
 
 
+
 export async function PATCH(req: Request) {
+
   const session = await auth();
 
   if (!session?.user) {
@@ -201,98 +201,93 @@ export async function PATCH(req: Request) {
 
   if (!parsed.success || parsed.data.quantity === undefined) {
     return NextResponse.json(
-      { error: "quantity is required" },
-      { status: 400 }
+      { error: "quantity required" },
+      { status:400 }
     );
   }
 
 
-  const {
-    productId,
-    size = null,
-    color = null,
-    quantity,
-  } = parsed.data;
-
-
-  const supabase = createServiceRoleClient();
-
-
-  const ids = await findMatchingCartItemIds(
-    supabase,
+  const ids = await findIds(
     session.user.id,
-    productId,
-    size,
-    color
+    parsed.data.productId,
+    parsed.data.color ?? null
   );
 
 
-  if (ids.length > 0) {
+  const supabase:any = createServiceRoleClient();
+
+
+  if(ids.length){
     await supabase
       .from("cart_items")
-      .update({ quantity })
+      .update({
+        quantity: parsed.data.quantity
+      })
       .in("id", ids);
   }
 
 
-  const items = await loadCartLines(session.user.id);
+  return NextResponse.json({
+    items: await loadCartLines(session.user.id),
+  });
 
-  return NextResponse.json({ items });
 }
 
 
 
 
+
 export async function DELETE(req: Request) {
+
   const session = await auth();
+
 
   if (!session?.user) {
     return NextResponse.json(
-      { error: "Unauthorized" },
-      { status: 401 }
+      { error:"Unauthorized"},
+      {status:401}
     );
   }
+
 
 
   const parsed = mutateSchema.safeParse(await req.json());
 
 
-  if (!parsed.success) {
+  if(!parsed.success){
     return NextResponse.json(
-      { error: parsed.error.flatten() },
-      { status: 400 }
+      {error:parsed.error.flatten()},
+      {status:400}
     );
   }
 
 
-  const {
-    productId,
-    size = null,
-    color = null,
-  } = parsed.data;
 
-
-  const supabase = createServiceRoleClient();
-
-
-  const ids = await findMatchingCartItemIds(
-    supabase,
+  const ids = await findIds(
     session.user.id,
-    productId,
-    size,
-    color
+    parsed.data.productId,
+    parsed.data.color ?? null
   );
 
 
-  if (ids.length > 0) {
+
+  const supabase:any = createServiceRoleClient();
+
+
+
+  if(ids.length){
+
     await supabase
       .from("cart_items")
       .delete()
-      .in("id", ids);
+      .in("id",ids);
+
   }
 
 
-  const items = await loadCartLines(session.user.id);
 
-  return NextResponse.json({ items });
+  return NextResponse.json({
+    items: await loadCartLines(session.user.id),
+  });
+
 }

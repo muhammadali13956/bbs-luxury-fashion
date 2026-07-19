@@ -48,14 +48,29 @@ export async function POST(req: Request) {
   const { productId, size = null, color = null, quantity } = parsed.data;
   const supabase = createServiceRoleClient();
 
-  const { data: existing } = await supabase
-    .from("cart_items")
-    .select("id, quantity")
-    .eq("user_id", session.user.id)
-    .eq("product_id", productId)
-    .eq("size", size)
-    .eq("color", color)
-    .maybeSingle();
+  // Postgres equality (`= NULL`) never matches, even against NULL
+  // values, so a nullable size/color has to be filtered with `.is()`
+  // instead of `.eq()`. Branching into full, plain query chains
+  // (rather than reassigning one shared variable through a generic
+  // helper) keeps every chain's type fully inferable by TypeScript.
+  const bySize =
+    size === null
+      ? await supabase
+          .from("cart_items")
+          .select("id, quantity, color")
+          .eq("user_id", session.user.id)
+          .eq("product_id", productId)
+          .is("size", null)
+      : await supabase
+          .from("cart_items")
+          .select("id, quantity, color")
+          .eq("user_id", session.user.id)
+          .eq("product_id", productId)
+          .eq("size", size);
+
+  const existing = (bySize.data ?? []).find((row) =>
+    color === null ? row.color === null : row.color === color
+  );
 
   if (existing) {
     await supabase
@@ -83,6 +98,39 @@ const mutateSchema = z.object({
   quantity: z.number().int().min(1).max(20).optional(),
 });
 
+/**
+ * Finds the ids of cart rows matching a (possibly-null) size/color
+ * pair. Filtering by size in the query and by color in JS (rather
+ * than chaining a second nullable Supabase filter) keeps this to a
+ * single, plain query shape that TypeScript can infer cleanly.
+ */
+async function findMatchingCartItemIds(
+  supabase: ReturnType<typeof createServiceRoleClient>,
+  userId: string,
+  productId: string,
+  size: string | null,
+  color: string | null
+): Promise<string[]> {
+  const bySize =
+    size === null
+      ? await supabase
+          .from("cart_items")
+          .select("id, color")
+          .eq("user_id", userId)
+          .eq("product_id", productId)
+          .is("size", null)
+      : await supabase
+          .from("cart_items")
+          .select("id, color")
+          .eq("user_id", userId)
+          .eq("product_id", productId)
+          .eq("size", size);
+
+  return (bySize.data ?? [])
+    .filter((row) => (color === null ? row.color === null : row.color === color))
+    .map((row) => row.id);
+}
+
 export async function PATCH(req: Request) {
   const session = await auth();
   if (!session?.user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
@@ -95,13 +143,10 @@ export async function PATCH(req: Request) {
   const { productId, size = null, color = null, quantity } = parsed.data;
   const supabase = createServiceRoleClient();
 
-  await supabase
-    .from("cart_items")
-    .update({ quantity })
-    .eq("user_id", session.user.id)
-    .eq("product_id", productId)
-    .eq("size", size)
-    .eq("color", color);
+  const ids = await findMatchingCartItemIds(supabase, session.user.id, productId, size, color);
+  if (ids.length > 0) {
+    await supabase.from("cart_items").update({ quantity }).in("id", ids);
+  }
 
   const items = await loadCartLines(session.user.id);
   return NextResponse.json({ items });
@@ -117,13 +162,10 @@ export async function DELETE(req: Request) {
   const { productId, size = null, color = null } = parsed.data;
   const supabase = createServiceRoleClient();
 
-  await supabase
-    .from("cart_items")
-    .delete()
-    .eq("user_id", session.user.id)
-    .eq("product_id", productId)
-    .eq("size", size)
-    .eq("color", color);
+  const ids = await findMatchingCartItemIds(supabase, session.user.id, productId, size, color);
+  if (ids.length > 0) {
+    await supabase.from("cart_items").delete().in("id", ids);
+  }
 
   const items = await loadCartLines(session.user.id);
   return NextResponse.json({ items });
